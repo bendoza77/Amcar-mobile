@@ -87,7 +87,7 @@ const fetchRoute = async (origin, destination) => {
     url.searchParams.set("mode", "driving");
     url.searchParams.set("key", process.env.GOOGLE_MAPS_API_KEY);
 
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
     if (!response.ok) {
         throw new AppError(`Directions API responded ${response.status}`, 502);
     }
