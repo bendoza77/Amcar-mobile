@@ -3,6 +3,7 @@ const protect = require("../middlewares/protect.middleware");
 const adminOnly = require("../middlewares/admin.middleware");
 const {
     getMechanics,
+    getMechanic,
     createMechanic,
     updateMechanic,
     deleteMechanic,
@@ -12,6 +13,7 @@ const {
 const router = express.Router();
 
 router.get("/", getMechanics);
+router.get("/:id", getMechanic);
 router.post("/:id/reviews", protect, addReview);
 
 // Admin panel CRUD

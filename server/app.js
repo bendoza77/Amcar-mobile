@@ -10,7 +10,6 @@ const cors = require("cors");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const compression = require("compression");
-const cookieParser = require("cookie-parser");
 const jwt = require("jsonwebtoken");
 const { Server } = require("socket.io");
 
@@ -21,6 +20,7 @@ const authRouter = require("./routes/auth.router");
 const userRouter = require("./routes/user.router");
 const mechanicRouter = require("./routes/mechanic.router");
 const directionsRouter = require("./routes/directions.router");
+const geocodeRouter = require("./routes/geocode.router");
 const sosRouter = require("./routes/sos.router");
 const globalErrorHandler = require("./controllers/error.controller");
 const AppError = require("./utils/AppError.util");
@@ -111,13 +111,32 @@ const authLimiter = rateLimit({
     message: { success: false, message: "Too many attempts. Please try again later." }
 });
 app.use("/api", apiLimiter);
-// 25mb so a mechanic's up-to-4 base64 photos fit in one request
-// (images are ~33% larger as base64; single avatars are well under this).
-app.use(express.json({ limit: "25mb" }));
-app.use(cookieParser());
 
-// Uploaded avatars are served straight from disk
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+// Body limits are route-scoped: only the three image-upload endpoints
+// accept big payloads (25mb fits a mechanic's up-to-4 base64 photos;
+// base64 is ~33% larger than the raw bytes). Everything else — logins,
+// favorites, SOS — is small JSON, so a tight default cap stops a single
+// request from ballooning memory on a small instance.
+const jsonBig = express.json({ limit: "25mb" });
+const jsonSmall = express.json({ limit: "100kb" });
+const BIG_BODY_ROUTES = [
+    { method: "POST", pattern: /^\/api\/v1\/mechanics\/?$/ },
+    { method: "PATCH", pattern: /^\/api\/v1\/mechanics\/[^/]+\/?$/ },
+    { method: "POST", pattern: /^\/api\/v1\/users\/me\/avatar\/?$/ }
+];
+app.use((req, res, next) => {
+    const isBig = BIG_BODY_ROUTES.some(
+        (r) => r.method === req.method && r.pattern.test(req.path)
+    );
+    return (isBig ? jsonBig : jsonSmall)(req, res, next);
+});
+
+// Uploaded avatars are served straight from disk. Filenames never change
+// once written, so let clients cache them hard instead of re-fetching.
+app.use("/uploads", express.static(path.join(__dirname, "uploads"), {
+    maxAge: "30d",
+    immutable: true
+}));
 
 // Health check / landing route so cloud hosts (Render etc.) see the
 // service as up and a bare visit to the URL doesn't return a 404.
@@ -129,6 +148,7 @@ app.use("/api/v1/auth", authLimiter, authRouter);
 app.use("/api/v1/users", userRouter);
 app.use("/api/v1/mechanics", mechanicRouter);
 app.use("/api/v1/directions", directionsRouter);
+app.use("/api/v1/geocode", geocodeRouter);
 app.use("/api/v1/sos", sosRouter);
 
 // Unmatched routes → operational 404
@@ -144,9 +164,13 @@ const PORT = process.env.PORT || 3000;
 connectDB().then(async () => {
     // Backfill GeoJSON locations for mechanics created before the
     // 2dsphere index existed — $geoNear skips docs without the field.
-    await Mechanic.backfillLocations().catch((err) =>
-        console.error("Mechanic location backfill failed:", err.message)
-    );
+    // It's an unindexed scan, so once the data is fully migrated you can
+    // skip it (and the boot-time cost) with SKIP_LOCATION_BACKFILL=true.
+    if (process.env.SKIP_LOCATION_BACKFILL !== "true") {
+        await Mechanic.backfillLocations().catch((err) =>
+            console.error("Mechanic location backfill failed:", err.message)
+        );
+    }
 
     server.listen(PORT, () => {
         console.log(`Server running on port ${PORT}`);

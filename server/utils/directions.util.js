@@ -40,11 +40,47 @@ const decodePolyline = (encoded) => {
 
 const isConfigured = () => Boolean(process.env.GOOGLE_MAPS_API_KEY);
 
+// Small TTL cache — every Directions call is billable and takes hundreds
+// of ms, and the same origin/destination pair recurs (re-opening a route,
+// the SOS screen re-mounting). Coordinates are rounded to ~11 m so GPS
+// jitter between requests still hits the same entry.
+const ROUTE_CACHE_TTL_MS = 5 * 60 * 1000;
+const ROUTE_CACHE_MAX = 200;
+const routeCache = new Map(); // key -> { route, expires }
+
+const roundCoords = (pair) =>
+    pair
+        .split(",")
+        .map((n) => Number(n).toFixed(4))
+        .join(",");
+
+const cacheGet = (key) => {
+    const hit = routeCache.get(key);
+    if (!hit) return null;
+    if (hit.expires < Date.now()) {
+        routeCache.delete(key);
+        return null;
+    }
+    return hit.route;
+};
+
+const cacheSet = (key, route) => {
+    // Oldest-entry eviction keeps the map bounded (Map preserves
+    // insertion order).
+    if (routeCache.size >= ROUTE_CACHE_MAX && !routeCache.has(key)) {
+        routeCache.delete(routeCache.keys().next().value);
+    }
+    routeCache.set(key, { route, expires: Date.now() + ROUTE_CACHE_TTL_MS });
+};
+
 /**
  * Driving route between two "lat,lng" strings.
  * Resolves to { coordinates, distance, duration }.
  */
 const fetchRoute = async (origin, destination) => {
+    const cacheKey = `${roundCoords(origin)}|${roundCoords(destination)}`;
+    const cached = cacheGet(cacheKey);
+    if (cached) return cached;
     const url = new URL("https://maps.googleapis.com/maps/api/directions/json");
     url.searchParams.set("origin", origin);
     url.searchParams.set("destination", destination);
@@ -83,11 +119,13 @@ const fetchRoute = async (origin, destination) => {
         }
     }
 
-    return {
+    const resolved = {
         coordinates,
         distance: leg.distance.text,
         duration: leg.duration.text
     };
+    cacheSet(cacheKey, resolved);
+    return resolved;
 };
 
 module.exports = { fetchRoute, isConfigured };

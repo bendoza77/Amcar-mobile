@@ -66,7 +66,8 @@ const createSos = catchAsync(async (req, res, next) => {
     io?.to("responders").emit("sos:new", sos);
 
     // Fire-and-forget: the API response must not wait on push delivery.
-    User.find({ role: { $in: ["mechanic", "admin"] }, expoPushToken: { $ne: null } })
+    // ($type — unlike $ne: null — can use the partial index on the field.)
+    User.find({ role: { $in: ["mechanic", "admin"] }, expoPushToken: { $type: "string" } })
         .select("expoPushToken")
         .then((users) =>
             sendPushNotifications(

@@ -5,3 +5,4 @@ node_modules
 # redeploy). User-uploaded avatars stay ignored — they're not part of the build.
 uploads/avatars
 firebase-service-account.json
+.md

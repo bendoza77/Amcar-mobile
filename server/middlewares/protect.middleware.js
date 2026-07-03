@@ -3,6 +3,20 @@ const User = require("../models/user.model");
 const catchAsync = require("../utils/catchAsync.util");
 const AppError = require("../utils/AppError.util");
 
+// Emails listed in ADMIN_EMAILS (comma-separated) are promoted to admin
+// on sight. Env vars don't change at runtime, so parse once at boot
+// instead of on every request.
+const ADMIN_EMAILS = new Set(
+    (process.env.ADMIN_EMAILS || "")
+        .split(",")
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+);
+
+// Everything downstream controllers actually read off req.user — keeps
+// OTP fields, push tokens and provider ids out of the per-request fetch.
+const USER_FIELDS = "fullname email avatar phone role emailVerified favorites";
+
 /**
  * Requires a valid `Authorization: Bearer <jwt>` header and
  * attaches the authenticated user to req.user.
@@ -19,19 +33,13 @@ const protect = catchAsync(async (req, res, next) => {
     // error handler already maps both to friendly 401s.
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-    const user = await User.findById(decoded.id);
+    const user = await User.findById(decoded.id).select(USER_FIELDS);
     if (!user) {
         return next(new AppError("The user belonging to this token no longer exists.", 401));
     }
 
-    // Emails listed in ADMIN_EMAILS (comma-separated) are promoted to
-    // admin on sight — idempotent, survives fresh sign-ups.
-    const adminEmails = (process.env.ADMIN_EMAILS || "")
-        .split(",")
-        .map((e) => e.trim().toLowerCase())
-        .filter(Boolean);
-
-    if (user.email && adminEmails.includes(user.email) && user.role !== "admin") {
+    // Idempotent admin promotion — survives fresh sign-ups.
+    if (user.email && ADMIN_EMAILS.has(user.email) && user.role !== "admin") {
         user.role = "admin";
         await user.save();
     }

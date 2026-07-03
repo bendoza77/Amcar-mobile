@@ -4,6 +4,7 @@ const catchAsync = require("../utils/catchAsync.util");
 const AppError = require("../utils/AppError.util");
 const { publicUser } = require("./auth.controller");
 const { uploadImage, isConfigured: cloudinaryConfigured } = require("../utils/cloudinary.util");
+const { isOpenNow } = require("../utils/openHours.util");
 
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -21,34 +22,6 @@ const looksLikeImage = (buffer) => {
         buffer.toString("ascii", 8, 12) === "WEBP";
     return isJpeg || isPng || isWebp;
 };
-
-const getUsers = catchAsync(async (req, res, next) => {
-    const users = await User.find();
-
-    return res.json({
-        status: "success",
-        users
-    });
-});
-
-const getUser = catchAsync(async (req, res, next) => {
-    const { id } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-        return next(new AppError("id is invalid", 400));
-    }
-
-    const user = await User.findById(id);
-
-    if (!user) {
-        return next(new AppError("User not found", 404));
-    }
-
-    return res.json({
-        status: "success",
-        user
-    });
-});
 
 /** GET /users/me — the authenticated user's profile. */
 const getMe = catchAsync(async (req, res, next) => {
@@ -168,10 +141,19 @@ const uploadAvatar = catchAsync(async (req, res, next) => {
 
 /** GET /users/me/favorites — the user's saved mechanics, populated. */
 const getFavorites = catchAsync(async (req, res, next) => {
-    const user = await User.findById(req.user._id).populate("favorites");
+    // Card-sized docs only — reviews live on GET /mechanics/:id.
+    const user = await User.findById(req.user._id)
+        .select("favorites")
+        .populate({ path: "favorites", select: "-comments -location -__v" })
+        .lean();
+    // Live open/closed from working hours (stored flag is the fallback).
+    const mechanics = (user.favorites || []).map((m) => {
+        m.isOpen = isOpenNow(m.hours, m.isOpen);
+        return m;
+    });
     return res.json({
         success: true,
-        mechanics: user.favorites
+        mechanics
     });
 });
 
@@ -213,8 +195,6 @@ const removeFavorite = catchAsync(async (req, res, next) => {
 });
 
 module.exports = {
-    getUsers,
-    getUser,
     getMe,
     updateMe,
     uploadAvatar,

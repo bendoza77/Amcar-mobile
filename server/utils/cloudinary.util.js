@@ -40,23 +40,31 @@ const isConfigured = () =>
 /**
  * Upload raw image bytes to Cloudinary and return the absolute secure_url.
  *
+ * Streams the Buffer directly (upload_stream) — the old path re-encoded
+ * the already-decoded bytes back into a base64 data URI, allocating an
+ * extra ~1.33× copy of every image per request.
+ *
  * @param {Buffer} buffer   validated image bytes (caller checks size/type)
  * @param {object} opts
  * @param {string} opts.folder     e.g. "amcar/mechanics"
  * @param {string} [opts.publicId] stable id → re-uploads overwrite (avatars)
  * @returns {Promise<string>} the https delivery URL (includes a version)
  */
-const uploadImage = async (buffer, { folder, publicId } = {}) => {
-    const dataUri = `data:image/jpeg;base64,${buffer.toString("base64")}`;
-    const result = await cloudinary.uploader.upload(dataUri, {
-        folder,
-        // When a publicId is given we overwrite in place and invalidate the
-        // CDN cache so the new image shows immediately (avatars). Without
-        // one, Cloudinary assigns a unique id (gallery photos never clash).
-        ...(publicId ? { public_id: publicId, overwrite: true, invalidate: true } : {}),
-        resource_type: "image"
+const uploadImage = (buffer, { folder, publicId } = {}) =>
+    new Promise((resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream(
+            {
+                folder,
+                // When a publicId is given we overwrite in place and invalidate
+                // the CDN cache so the new image shows immediately (avatars).
+                // Without one, Cloudinary assigns a unique id (gallery photos
+                // never clash).
+                ...(publicId ? { public_id: publicId, overwrite: true, invalidate: true } : {}),
+                resource_type: "image"
+            },
+            (err, result) => (err ? reject(err) : resolve(result.secure_url))
+        );
+        stream.end(buffer);
     });
-    return result.secure_url;
-};
 
 module.exports = { cloudinary, isConfigured, uploadImage };

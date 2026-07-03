@@ -99,6 +99,12 @@ userSchema.index(
     { provider: 1, providerId: 1 },
     { unique: true, partialFilterExpression: { providerId: { $type: "string" } } }
 );
+// Push fan-out (new mechanic / SOS) queries by token presence — without
+// this partial index that's a full collection scan per notification.
+userSchema.index(
+    { expoPushToken: 1 },
+    { partialFilterExpression: { expoPushToken: { $type: "string" } } }
+);
 
 const User = mongoose.model("User", userSchema);
 

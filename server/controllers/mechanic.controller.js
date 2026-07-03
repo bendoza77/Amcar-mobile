@@ -5,10 +5,38 @@ const catchAsync = require("../utils/catchAsync.util");
 const AppError = require("../utils/AppError.util");
 const { sendPushNotifications } = require("../utils/push.util");
 const { uploadImage, isConfigured: cloudinaryConfigured } = require("../utils/cloudinary.util");
+const { isOpenNow } = require("../utils/openHours.util");
+
+/**
+ * Overwrites `isOpen` on a plain mechanic object with the live verdict
+ * from its working hours (Tbilisi time). The stored flag remains the
+ * fallback for mechanics without a usable schedule.
+ */
+const withLiveOpen = (mechanic) => {
+    mechanic.isOpen = isOpenNow(mechanic.hours, mechanic.isOpen);
+    return mechanic;
+};
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+
+// List responses ship card-sized documents: `comments` is the unbounded
+// part (every review ever written) and `location` just mirrors
+// `coordinate` for the 2dsphere index — neither belongs in a list
+// payload. The full document (reviews included) comes from GET /:id.
+const LIST_PROJECTION = { comments: 0, location: 0, __v: 0 };
+
+// Results-per-request cap so payloads stay bounded as the catalogue
+// grows. Callers can pass ?limit= up to MAX_LIMIT.
+const DEFAULT_LIMIT = 200;
+const MAX_LIMIT = 500;
+
+const parseLimit = (raw) => {
+    const n = parseInt(raw, 10);
+    if (!Number.isFinite(n) || n < 1) return DEFAULT_LIMIT;
+    return Math.min(n, MAX_LIMIT);
+};
 
 /** True when the buffer starts like a real JPEG/PNG/WebP image. */
 const looksLikeImage = (buffer) => {
@@ -52,14 +80,16 @@ const persistMechanicPhotos = async (mechanicId, images) => {
         throw new AppError("Photos must be a list.", 400);
     }
 
-    const urls = [];
-    for (let i = 0; i < images.length; i++) {
-        const entry = images[i];
+    // Validate everything up front (cheap, fail-fast), then upload the
+    // fresh photos in parallel — serially, 4 photos meant 4× the
+    // Cloudinary round-trip latency while the request was held open.
+    const entries = [];
+    for (const entry of images) {
         if (typeof entry !== "string" || !entry) continue;
 
         // Already stored (Cloudinary URL or legacy /uploads path) — keep it.
         if (isStoredReference(entry)) {
-            urls.push(entry);
+            entries.push({ url: entry });
             continue;
         }
 
@@ -78,12 +108,14 @@ const persistMechanicPhotos = async (mechanicId, images) => {
         if (!cloudinaryConfigured()) {
             throw new AppError("Image storage is not configured.", 500);
         }
-
-        const secureUrl = await uploadImage(buffer, { folder: "amcar/mechanics" });
-        urls.push(secureUrl);
+        entries.push({ buffer });
     }
 
-    return urls;
+    return Promise.all(
+        entries.map((e) =>
+            e.url ? e.url : uploadImage(e.buffer, { folder: "amcar/mechanics" })
+        )
+    );
 };
 
 // Filter-chip keys → patterns over the free-form `services` strings.
@@ -112,6 +144,7 @@ const SERVICE_PATTERNS = {
  */
 const getMechanics = catchAsync(async (req, res, next) => {
     const { search, service, openNow, minRating, lat, lng, radius, sort } = req.query;
+    const limit = parseLimit(req.query.limit);
 
     const filter = {};
     if (search && search.trim()) {
@@ -123,9 +156,9 @@ const getMechanics = catchAsync(async (req, res, next) => {
             SERVICE_PATTERNS[service.trim()] ||
             new RegExp(escapeRegex(service.trim()), "i");
     }
-    if (openNow === "true") {
-        filter.isOpen = true;
-    }
+    // NOTE: openNow is applied AFTER the query, against the live verdict
+    // computed from each mechanic's working hours — the stored isOpen
+    // flag is only a fallback, so filtering on it in the DB would lie.
     if (minRating && Number.isFinite(Number(minRating))) {
         filter.rating = { $gte: Number(minRating) };
     }
@@ -161,17 +194,49 @@ const getMechanics = catchAsync(async (req, res, next) => {
         if (sort === "rating") {
             pipeline.push({ $sort: { rating: -1, distanceMeters: 1 } });
         }
+        pipeline.push({ $limit: limit }, { $project: LIST_PROJECTION });
         mechanics = await Mechanic.aggregate(pipeline);
     } else {
         // No location to sort by distance — rating-first is a sensible
         // default whether or not "Top rated" is on.
-        mechanics = await Mechanic.find(filter).sort("-rating -createdAt").lean();
+        mechanics = await Mechanic.find(filter)
+            .sort("-rating -createdAt")
+            .limit(limit)
+            .select(LIST_PROJECTION)
+            .lean();
+    }
+
+    // Live open/closed from working hours, then the openNow filter
+    // against that truth.
+    mechanics.forEach(withLiveOpen);
+    if (openNow === "true") {
+        mechanics = mechanics.filter((m) => m.isOpen);
     }
 
     return res.json({
         success: true,
         mechanics
     });
+});
+
+/**
+ * GET /mechanics/:id — the full document, reviews included. List
+ * responses are card-sized (no comments); the details screen fetches
+ * the rest from here.
+ */
+const getMechanic = catchAsync(async (req, res, next) => {
+    const { id } = req.params;
+
+    if (!mongoose.isValidObjectId(id)) {
+        return next(new AppError("Mechanic id is invalid.", 400));
+    }
+
+    const mechanic = await Mechanic.findById(id).select("-location -__v").lean();
+    if (!mechanic) {
+        return next(new AppError("Mechanic not found.", 404));
+    }
+
+    return res.json({ success: true, mechanic: withLiveOpen(mechanic) });
 });
 
 /**
@@ -195,10 +260,23 @@ const createMechanic = catchAsync(async (req, res, next) => {
     await mechanic.save();
 
     const io = req.app.get("io");
-    io?.emit("mechanic:new", mechanic);
+    // Broadcast the card-sized shape, not the whole document — this goes
+    // to every connected socket.
+    io?.emit("mechanic:new", {
+        _id: mechanic._id,
+        name: mechanic.name,
+        image: mechanic.image,
+        rating: mechanic.rating,
+        reviews: mechanic.reviews,
+        isOpen: isOpenNow(mechanic.hours, mechanic.isOpen),
+        address: mechanic.address,
+        services: mechanic.services,
+        coordinate: mechanic.coordinate
+    });
 
     // Fire-and-forget: the API response must not wait on push delivery.
-    User.find({ expoPushToken: { $ne: null } })
+    // ($type — unlike $ne: null — can use the partial index on the field.)
+    User.find({ expoPushToken: { $type: "string" } })
         .select("expoPushToken")
         .then((users) =>
             sendPushNotifications(
@@ -235,24 +313,59 @@ const addReview = catchAsync(async (req, res, next) => {
         return next(new AppError("Rating must be between 1 and 5.", 400));
     }
 
-    const mechanic = await Mechanic.findById(id);
-    if (!mechanic) {
-        return next(new AppError("Mechanic not found.", 404));
-    }
-
-    mechanic.comments.unshift({
+    // Atomic pipeline update: prepend the comment and fold the rating in
+    // without loading + rewriting the ever-growing document (the old
+    // load/unshift/save round-tripped the whole comments array and could
+    // drop concurrent reviews). `$literal` keeps user text from being
+    // read as an expression. Field refs read pre-update values, so the
+    // running average uses the old rating/reviews pair.
+    const comment = {
+        _id: new mongoose.Types.ObjectId(),
         user: req.user._id,
         author: req.user.fullname || "Amcar user",
         rating,
-        text
-    });
-    mechanic.reviews += 1;
-    mechanic.rating =
-        Math.round(
-            ((mechanic.rating * (mechanic.reviews - 1) + rating) / mechanic.reviews) * 10
-        ) / 10;
+        text,
+        date: new Date()
+    };
 
-    await mechanic.save();
+    const mechanic = await Mechanic.findOneAndUpdate(
+        { _id: id },
+        [{
+            $set: {
+                comments: {
+                    $concatArrays: [[{ $literal: comment }], { $ifNull: ["$comments", []] }]
+                },
+                reviews: { $add: [{ $ifNull: ["$reviews", 0] }, 1] },
+                rating: {
+                    $round: [
+                        {
+                            $divide: [
+                                {
+                                    $add: [
+                                        {
+                                            $multiply: [
+                                                { $ifNull: ["$rating", 0] },
+                                                { $ifNull: ["$reviews", 0] }
+                                            ]
+                                        },
+                                        rating
+                                    ]
+                                },
+                                { $add: [{ $ifNull: ["$reviews", 0] }, 1] }
+                            ]
+                        },
+                        1
+                    ]
+                }
+            }
+        }],
+        // Mongoose 9 requires opting in to aggregation-pipeline updates.
+        { new: true, updatePipeline: true }
+    ).select("-location -__v");
+
+    if (!mechanic) {
+        return next(new AppError("Mechanic not found.", 404));
+    }
 
     return res.status(201).json({
         success: true,
@@ -334,6 +447,7 @@ const deleteMechanic = catchAsync(async (req, res, next) => {
 
 module.exports = {
     getMechanics,
+    getMechanic,
     createMechanic,
     updateMechanic,
     deleteMechanic,
