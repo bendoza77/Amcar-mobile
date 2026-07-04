@@ -7,7 +7,9 @@ const {
     createMechanic,
     updateMechanic,
     deleteMechanic,
-    addReview
+    addReview,
+    updateReview,
+    deleteReview
 } = require("../controllers/mechanic.controller");
 
 const router = express.Router();
@@ -15,6 +17,8 @@ const router = express.Router();
 router.get("/", getMechanics);
 router.get("/:id", getMechanic);
 router.post("/:id/reviews", protect, addReview);
+router.patch("/:id/reviews/:reviewId", protect, updateReview);
+router.delete("/:id/reviews/:reviewId", protect, deleteReview);
 
 // Admin panel CRUD
 router.post("/", protect, adminOnly, createMechanic);

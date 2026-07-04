@@ -373,6 +373,112 @@ const addReview = catchAsync(async (req, res, next) => {
     });
 });
 
+/**
+ * Recomputes a mechanic's aggregate rating/review count from its
+ * current comments array. Every review always carries a comment, so the
+ * array is the source of truth after an edit or delete.
+ */
+const recomputeRating = (mechanic) => {
+    const list = mechanic.comments || [];
+    mechanic.reviews = list.length;
+    mechanic.rating = list.length
+        ? Math.round(
+              (list.reduce((sum, c) => sum + (c.rating || 0), 0) / list.length) * 10
+          ) / 10
+        : 0;
+};
+
+/**
+ * A saved mechanic doc shaped for the client: live open/closed applied,
+ * internal-only fields stripped. Loading the FULL doc (no field
+ * deselection) keeps `.save()` clean — the geo pre-save hook and version
+ * key both stay intact — while these are removed only from the response.
+ */
+const toClientMechanic = (mechanicDoc) => {
+    const obj = withLiveOpen(mechanicDoc.toObject());
+    delete obj.location;
+    delete obj.__v;
+    return obj;
+};
+
+/**
+ * PATCH /mechanics/:id/reviews/:reviewId  { rating?, text? }
+ * Edits the signed-in user's own review. A user can never edit another
+ * user's review (ownership is enforced against the stored `user` id).
+ */
+const updateReview = catchAsync(async (req, res, next) => {
+    const { id, reviewId } = req.params;
+
+    if (!mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(reviewId)) {
+        return next(new AppError("Review id is invalid.", 400));
+    }
+
+    const hasRating = req.body.rating !== undefined;
+    const rating = Number(req.body.rating);
+    if (hasRating && (!rating || rating < 1 || rating > 5)) {
+        return next(new AppError("Rating must be between 1 and 5.", 400));
+    }
+    const hasText = req.body.text !== undefined;
+    const text = (req.body.text || "").trim().slice(0, 500);
+
+    const mechanic = await Mechanic.findById(id);
+    if (!mechanic) {
+        return next(new AppError("Mechanic not found.", 404));
+    }
+
+    const comment = mechanic.comments.id(reviewId);
+    if (!comment) {
+        return next(new AppError("Review not found.", 404));
+    }
+    // Ownership: only the author may edit. Compares the stored user id
+    // against the authenticated user — no other user can slip through.
+    if (String(comment.user) !== String(req.user._id)) {
+        return next(new AppError("You can only edit your own review.", 403));
+    }
+
+    if (hasRating) comment.rating = rating;
+    if (hasText) comment.text = text;
+    if (hasRating) recomputeRating(mechanic);
+
+    await mechanic.save();
+
+    return res.json({ success: true, mechanic: toClientMechanic(mechanic) });
+});
+
+/**
+ * DELETE /mechanics/:id/reviews/:reviewId
+ * Removes the signed-in user's own review (admins may also remove any
+ * review for moderation). The aggregate rating/count is recomputed.
+ */
+const deleteReview = catchAsync(async (req, res, next) => {
+    const { id, reviewId } = req.params;
+
+    if (!mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(reviewId)) {
+        return next(new AppError("Review id is invalid.", 400));
+    }
+
+    const mechanic = await Mechanic.findById(id);
+    if (!mechanic) {
+        return next(new AppError("Mechanic not found.", 404));
+    }
+
+    const comment = mechanic.comments.id(reviewId);
+    if (!comment) {
+        return next(new AppError("Review not found.", 404));
+    }
+    const isOwner = String(comment.user) === String(req.user._id);
+    const isAdmin = req.user.role === "admin";
+    if (!isOwner && !isAdmin) {
+        return next(new AppError("You can only delete your own review.", 403));
+    }
+
+    mechanic.comments.pull(reviewId);
+    recomputeRating(mechanic);
+    await mechanic.save();
+
+    return res.json({ success: true, mechanic: toClientMechanic(mechanic) });
+});
+
 const EDITABLE_FIELDS = [
     "name",
     "image",
@@ -451,5 +557,7 @@ module.exports = {
     createMechanic,
     updateMechanic,
     deleteMechanic,
-    addReview
+    addReview,
+    updateReview,
+    deleteReview
 };

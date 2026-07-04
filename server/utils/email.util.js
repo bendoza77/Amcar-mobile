@@ -12,7 +12,21 @@ const RESEND_API_URL = "https://api.resend.com/emails";
 // `onboarding@resend.dev` — and it can only deliver to the email you signed
 // up to Resend with. To send OTPs to ANY user, verify a domain and set
 // RESEND_FROM to an address on it (e.g. "Amcar <noreply@yourdomain.com>").
-const FROM = process.env.RESEND_FROM || "Amcar <onboarding@resend.dev>";
+const DEFAULT_FROM = "Amcar <onboarding@resend.dev>";
+const FROM = process.env.RESEND_FROM || DEFAULT_FROM;
+
+// The shared `onboarding@resend.dev` sender can ONLY deliver to the email
+// the Resend account was registered with — every other recipient is
+// rejected. That is why, until a domain is verified, codes appear to
+// "only send to one address". Warn loudly at boot so the fix (verify a
+// domain in Resend and set RESEND_FROM) is obvious in the logs.
+if (process.env.RESEND_API_KEY && FROM === DEFAULT_FROM) {
+    console.warn(
+        "[email] Using Resend's shared sender (onboarding@resend.dev). " +
+        "It only delivers to your own Resend account email — OTPs to other " +
+        "users will fail. Verify a domain in Resend and set RESEND_FROM."
+    );
+}
 
 const isConfigured = () => Boolean(process.env.RESEND_API_KEY);
 
@@ -33,29 +47,53 @@ const sendOtpEmail = async (to, code) => {
         </div>
     </div>`;
 
-    const res = await fetch(RESEND_API_URL, {
-        method: "POST",
-        headers: {
-            Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-            "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-            from: FROM,
-            to: [to],
-            subject: `${code} is your Amcar code`,
-            text: `Your Amcar verification code is ${code}. It expires in 10 minutes.`,
-            html
-        }),
-        // Fail fast rather than holding the request open if Resend is slow.
-        signal: AbortSignal.timeout(15_000)
+    const payload = JSON.stringify({
+        from: FROM,
+        to: [to],
+        subject: `${code} is your Amcar code`,
+        text: `Your Amcar verification code is ${code}. It expires in 10 minutes.`,
+        html
     });
 
-    if (!res.ok) {
-        // Surface Resend's error body (bad key, unverified recipient, etc.)
-        // so it lands in the server logs instead of a generic failure.
-        const detail = await res.text().catch(() => "");
-        throw new Error(`Resend API ${res.status}: ${detail}`);
+    // One retry on a transient network/timeout: mobile OTP is latency
+    // sensitive, so a short 8 s cap plus a single quick retry delivers
+    // faster (and more reliably) than one long 15 s attempt.
+    let lastErr;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const res = await fetch(RESEND_API_URL, {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+                    "Content-Type": "application/json"
+                },
+                body: payload,
+                signal: AbortSignal.timeout(8_000)
+            });
+
+            if (res.ok) return;
+
+            // Surface Resend's error body (bad key, unverified recipient…).
+            const detail = await res.text().catch(() => "");
+            // A rejected recipient (403 on the shared sender) is a
+            // configuration problem — retrying won't help, so fail now
+            // with an actionable message.
+            if (res.status === 403 || res.status === 422) {
+                throw new Error(
+                    `Resend rejected the recipient (${res.status}): ${detail}. ` +
+                    "Verify a sending domain in Resend and set RESEND_FROM to send to any address."
+                );
+            }
+            lastErr = new Error(`Resend API ${res.status}: ${detail}`);
+            // 4xx (other than the above) won't succeed on retry either.
+            if (res.status >= 400 && res.status < 500) throw lastErr;
+        } catch (err) {
+            lastErr = err;
+            // Don't retry a definitive rejection we already classified.
+            if (/Resend rejected|Resend API 4/.test(err.message)) throw err;
+        }
     }
+    throw lastErr || new Error("Email delivery failed.");
 };
 
 module.exports = { sendOtpEmail, isConfigured };
