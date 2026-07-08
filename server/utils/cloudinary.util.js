@@ -67,4 +67,18 @@ const uploadImage = (buffer, { folder, publicId } = {}) =>
         stream.end(buffer);
     });
 
-module.exports = { cloudinary, isConfigured, uploadImage };
+/**
+ * Delete a stored image by its full public_id (e.g. "amcar/avatars/<userId>"
+ * — the folder is part of the id). Resolves even when the image doesn't
+ * exist ("not found" result), so callers can fire it best-effort.
+ */
+const deleteImage = (publicId) =>
+    new Promise((resolve, reject) => {
+        cloudinary.uploader.destroy(
+            publicId,
+            { resource_type: "image", invalidate: true },
+            (err, result) => (err ? reject(err) : resolve(result))
+        );
+    });
+
+module.exports = { cloudinary, isConfigured, uploadImage, deleteImage };

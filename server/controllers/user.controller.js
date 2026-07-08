@@ -1,9 +1,11 @@
 const { default: mongoose } = require("mongoose");
 const User = require("../models/user.model");
+const Mechanic = require("../models/mechanic.model");
+const SosRequest = require("../models/sos.model");
 const catchAsync = require("../utils/catchAsync.util");
 const AppError = require("../utils/AppError.util");
 const { publicUser } = require("./auth.controller");
-const { uploadImage, isConfigured: cloudinaryConfigured } = require("../utils/cloudinary.util");
+const { uploadImage, deleteImage, isConfigured: cloudinaryConfigured } = require("../utils/cloudinary.util");
 const { isOpenNow } = require("../utils/openHours.util");
 
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
@@ -177,6 +179,56 @@ const addFavorite = catchAsync(async (req, res, next) => {
     });
 });
 
+/**
+ * DELETE /users/me — permanently delete the account (Google Play requires
+ * an in-app way to do this). Cleans up everything the account owns:
+ * their reviews come off each mechanic (rating re-averaged the same way
+ * mechanic.controller does it), their SOS requests are removed, the
+ * Cloudinary avatar is destroyed best-effort, then the user doc goes.
+ * Any JWT that survives on a device dies on the next request — protect()
+ * can no longer find the user.
+ */
+const deleteMe = catchAsync(async (req, res, next) => {
+    const userId = req.user._id;
+
+    const reviewed = await Mechanic.find({ "comments.user": userId });
+    for (const mechanic of reviewed) {
+        mechanic.comments = mechanic.comments.filter(
+            (c) => String(c.user) !== String(userId)
+        );
+        const list = mechanic.comments;
+        mechanic.reviews = list.length;
+        mechanic.rating = list.length
+            ? Math.round(
+                  (list.reduce((sum, c) => sum + (c.rating || 0), 0) / list.length) * 10
+              ) / 10
+            : 0;
+        await mechanic.save();
+    }
+
+    // SOS: requests they sent disappear; requests they answered as a
+    // responder only lose the account link (the name/phone snapshot the
+    // requester saw stays intact).
+    await SosRequest.deleteMany({ user: userId });
+    await SosRequest.updateMany(
+        { "responder.user": userId },
+        { $set: { "responder.user": null } }
+    );
+
+    // Best-effort: a failed Cloudinary call must never block deletion.
+    if (req.user.avatar && cloudinaryConfigured()) {
+        try {
+            await deleteImage(`amcar/avatars/${userId}`);
+        } catch (err) {
+            console.error("Avatar cleanup failed:", err.message);
+        }
+    }
+
+    await User.findByIdAndDelete(userId);
+
+    return res.json({ success: true });
+});
+
 /** DELETE /users/me/favorites/:mechanicId — unsave a mechanic. */
 const removeFavorite = catchAsync(async (req, res, next) => {
     const { mechanicId } = req.params;
@@ -197,6 +249,7 @@ const removeFavorite = catchAsync(async (req, res, next) => {
 module.exports = {
     getMe,
     updateMe,
+    deleteMe,
     uploadAvatar,
     getFavorites,
     addFavorite,

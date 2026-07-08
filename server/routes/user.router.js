@@ -3,6 +3,7 @@ const protect = require("../middlewares/protect.middleware");
 const {
     getMe,
     updateMe,
+    deleteMe,
     uploadAvatar,
     getFavorites,
     addFavorite,
@@ -15,6 +16,7 @@ router.use(protect);
 
 router.get("/me", getMe);
 router.patch("/me", updateMe);
+router.delete("/me", deleteMe);
 router.post("/me/avatar", uploadAvatar);
 
 router.get("/me/favorites", getFavorites);
