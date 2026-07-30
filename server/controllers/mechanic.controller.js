@@ -266,6 +266,7 @@ const createMechanic = catchAsync(async (req, res, next) => {
         _id: mechanic._id,
         name: mechanic.name,
         image: mechanic.image,
+        icon: mechanic.icon,
         rating: mechanic.rating,
         reviews: mechanic.reviews,
         isOpen: isOpenNow(mechanic.hours, mechanic.isOpen),
@@ -482,6 +483,7 @@ const deleteReview = catchAsync(async (req, res, next) => {
 const EDITABLE_FIELDS = [
     "name",
     "image",
+    "icon",
     "rating",
     "reviews",
     "isOpen",

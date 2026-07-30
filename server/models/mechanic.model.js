@@ -19,6 +19,18 @@ const mechanicSchema = new mongoose.Schema({
         default: []
     },
 
+    // Profile icon, stored as an icon NAME (e.g. "Wrench") — the website's
+    // admin panel picks one from its Lucide set. The mobile app maps the
+    // name onto an Ionicons glyph (client/src/utils/mechanicIcon.js) and
+    // draws it on the map pin, the mechanic profile and list rows. Must be
+    // declared here or Mongoose strips it from hydrated responses (the
+    // review endpoints return a document, not a lean object).
+    icon: {
+        type: String,
+        trim: true,
+        default: null
+    },
+
     rating: {
         type: Number,
         min: 0,
