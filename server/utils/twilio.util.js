@@ -17,6 +17,25 @@ const VERIFY_BASE = "https://verify.twilio.com/v2/Services";
 /** Twilio can be slow under load; longer than this and the app has given up anyway. */
 const REQUEST_TIMEOUT_MS = 10_000;
 
+/**
+ * Locales Twilio Verify accepts for its built-in SMS templates. Anything
+ * else is rejected outright with error 60200 ("Invalid parameter: Locale")
+ * — it does NOT quietly fall back — so an unsupported value would break
+ * sending entirely rather than just changing the wording.
+ *
+ * Georgian ("ka") is deliberately absent because Twilio does not offer it.
+ * Amcar's own UI is en/ka, so `ka` resolves to no Locale at all (see
+ * below) and the SMS arrives in whatever language the Verify Service's
+ * template is configured for. To send Georgian text, add a custom
+ * template in the Twilio console rather than passing a locale here.
+ */
+const SUPPORTED_LOCALES = new Set([
+    "af", "ar", "ca", "cs", "da", "de", "el", "en", "en-GB", "es", "fi", "fr",
+    "he", "hi", "hr", "hu", "id", "it", "ja", "ko", "ms", "nb", "nl", "pl",
+    "pt", "pt-BR", "ro", "ru", "sk", "sv", "th", "tl", "tr", "vi", "zh",
+    "zh-CN", "zh-HK"
+]);
+
 const accountSid = () => process.env.TWILIO_ACCOUNT_SID;
 const authToken = () => process.env.TWILIO_AUTH_TOKEN;
 const serviceSid = () => process.env.TWILIO_VERIFY_SERVICE_SID;
@@ -91,18 +110,21 @@ const post = async (path, fields) => {
  * Asks Twilio to send a verification SMS.
  *
  * @param {string} phoneE164 already normalized and validated by the caller
- * @param {"en"|"ka"} [locale] language of the SMS template
+ * @param {string} [locale] requested SMS language; silently dropped when
+ *   Twilio doesn't support it (see SUPPORTED_LOCALES)
  * @returns {Promise<{ sid: string, status: string }>}
  * @throws {TwilioVerifyError}
  */
-const sendVerification = async (phoneE164, locale = "en") => {
-    const body = await post("Verifications", {
-        To: phoneE164,
-        Channel: "sms",
-        // Twilio uses "ka" for Georgian; anything unknown falls back to
-        // the service default rather than failing the send.
-        Locale: locale === "ka" ? "ka" : "en"
-    });
+const sendVerification = async (phoneE164, locale) => {
+    const fields = { To: phoneE164, Channel: "sms" };
+
+    // Omit the field entirely rather than guessing: with no Locale,
+    // Twilio resolves one from the number's country code and falls back
+    // to the service's default template. Sending an unsupported value
+    // instead would fail the whole request.
+    if (locale && SUPPORTED_LOCALES.has(locale)) fields.Locale = locale;
+
+    const body = await post("Verifications", fields);
     return { sid: body.sid, status: body.status };
 };
 

@@ -129,7 +129,10 @@ const sendPhoneCode = catchAsync(async (req, res, next) => {
     }
 
     try {
-        await sendVerification(phone, req.body.lang === "ka" ? "ka" : "en");
+        // The requested language is a hint, not a promise: twilio.util
+        // drops it when Twilio has no template for it (Georgian being the
+        // case that matters here).
+        await sendVerification(phone, asString(req.body.lang).trim());
     } catch (err) {
         const friendly = friendlyTwilioError(err, phone);
         if (friendly) return next(friendly);
