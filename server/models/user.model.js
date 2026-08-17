@@ -19,7 +19,21 @@ const userSchema = new mongoose.Schema({
         default: "https://www.gravatar.com/avatar/00000000000000000000000000000000?d=mp&f=y"
     },
 
+    // Free-text contact number the user can edit from their profile. It
+    // is NOT an identity: it is unvalidated, may be a landline, and two
+    // accounts can legitimately carry the same one.
     phone: {
+        type: String,
+        trim: true,
+        default: null
+    },
+
+    // The number proven by an SMS verification, in canonical E.164. This
+    // one IS an identity and carries the unique index below. Kept
+    // separate from `phone` on purpose — putting the constraint on the
+    // editable field would both break profile edits and require a
+    // dedupe migration of existing data.
+    phoneE164: {
         type: String,
         trim: true,
         default: null
@@ -71,6 +85,13 @@ const userSchema = new mongoose.Schema({
         default: false
     },
 
+    // When the SMS verification succeeded. Null for accounts that have
+    // never completed one.
+    phoneVerifiedAt: {
+        type: Date,
+        default: null
+    },
+
     // Expo push token — set from the app after the user grants
     // notification permission.
     expoPushToken: {
@@ -98,6 +119,14 @@ userSchema.index(
 userSchema.index(
     { provider: 1, providerId: 1 },
     { unique: true, partialFilterExpression: { providerId: { $type: "string" } } }
+);
+// A verified phone number identifies exactly one account. Partial for the
+// same reason as the others (most users have no verified phone), and safe
+// to build on existing data because the field is new — every current
+// document has it unset.
+userSchema.index(
+    { phoneE164: 1 },
+    { unique: true, partialFilterExpression: { phoneE164: { $type: "string" } } }
 );
 // Push fan-out (new mechanic / SOS) queries by token presence — without
 // this partial index that's a full collection scan per notification.

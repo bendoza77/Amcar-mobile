@@ -56,6 +56,7 @@ const publicUser = (user) => ({
     phone: user.phone,
     role: user.role,
     emailVerified: user.emailVerified,
+    phoneVerified: user.phoneVerified,
     // Favorited mechanic ids as strings, so the app can show the heart
     // state without a separate request.
     favorites: (user.favorites || []).map((id) => String(id))
