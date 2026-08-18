@@ -67,6 +67,18 @@ const friendlyTwilioError = (err, phoneE164) => {
         case 60200:
         case 60205:
             return new AppError("Please enter a valid Georgian phone number.", 400);
+        // 60410 Twilio itself refused to deliver: its fraud protection has
+        // temporarily blocked this number or its whole prefix (SMS pumping
+        // defence), or the region isn't enabled on the account. Retrying
+        // cannot fix it — it clears at Twilio's end, or in the Verify
+        // service's Fraud Guard settings — so the user is told to use
+        // email sign-in instead of being invited to try again.
+        case 60410:
+            return new AppError(
+                "We can't text this number right now. Please try again later " +
+                "or sign in with your email.",
+                403
+            );
         // 60203 max send attempts · 60202 max check attempts · 60212 concurrent
         case 60203:
         case 60202:
