@@ -119,10 +119,16 @@ const fetchRoute = async (origin, destination) => {
         }
     }
 
+    // The numeric pair alongside the display strings: the app scales them
+    // by how much of the route is left as the user drives (a frozen
+    // "5.2 km · 12 min" next to a shrinking line reads as broken), and
+    // Google's own text is not something to parse back into a number.
     const resolved = {
         coordinates,
         distance: leg.distance.text,
-        duration: leg.duration.text
+        duration: leg.duration.text,
+        distanceMeters: leg.distance.value,
+        durationSeconds: leg.duration.value
     };
     cacheSet(cacheKey, resolved);
     return resolved;
