@@ -40,6 +40,27 @@ const decodePolyline = (encoded) => {
 
 const isConfigured = () => Boolean(process.env.GOOGLE_MAPS_API_KEY);
 
+/**
+ * Travel modes the app is allowed to ask for.
+ *
+ * An allow-list, not a pass-through: `mode` reaches Google's URL, and the
+ * remaining modes are either meaningless here (`transit` needs departure
+ * times and returns fare/step data nothing renders) or unavailable in
+ * Georgia (`bicycling`). Anything else falls back to driving rather than
+ * erroring, so an older or newer client can never be told "no route".
+ */
+const TRAVEL_MODES = Object.freeze(["driving", "walking"]);
+const DEFAULT_TRAVEL_MODE = "driving";
+
+/**
+ * @param {unknown} mode
+ * @returns {"driving"|"walking"}
+ */
+const normalizeTravelMode = (mode) => {
+    const value = String(mode ?? "").toLowerCase();
+    return TRAVEL_MODES.includes(value) ? value : DEFAULT_TRAVEL_MODE;
+};
+
 // Small TTL cache — every Directions call is billable and takes hundreds
 // of ms, and the same origin/destination pair recurs (re-opening a route,
 // the SOS screen re-mounting). Coordinates are rounded to ~11 m so GPS
@@ -74,17 +95,29 @@ const cacheSet = (key, route) => {
 };
 
 /**
- * Driving route between two "lat,lng" strings.
- * Resolves to { coordinates, distance, duration }.
+ * Route between two "lat,lng" strings, for one travel mode.
+ *
+ * The mode is part of the cache key, not just the request: a walking route
+ * and a driving route between the same two points are different geometry
+ * with a very different duration, and serving one for the other is how a
+ * 4-minute drive becomes a 4-minute walk.
+ *
+ * Resolves to { coordinates, distance, duration, distanceMeters,
+ * durationSeconds, mode }.
+ *
+ * @param {string} origin "lat,lng"
+ * @param {string} destination "lat,lng"
+ * @param {string} [mode] see TRAVEL_MODES; anything else means driving
  */
-const fetchRoute = async (origin, destination) => {
-    const cacheKey = `${roundCoords(origin)}|${roundCoords(destination)}`;
+const fetchRoute = async (origin, destination, mode) => {
+    const travelMode = normalizeTravelMode(mode);
+    const cacheKey = `${travelMode}|${roundCoords(origin)}|${roundCoords(destination)}`;
     const cached = cacheGet(cacheKey);
     if (cached) return cached;
     const url = new URL("https://maps.googleapis.com/maps/api/directions/json");
     url.searchParams.set("origin", origin);
     url.searchParams.set("destination", destination);
-    url.searchParams.set("mode", "driving");
+    url.searchParams.set("mode", travelMode);
     url.searchParams.set("key", process.env.GOOGLE_MAPS_API_KEY);
 
     const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
@@ -128,10 +161,13 @@ const fetchRoute = async (origin, destination) => {
         distance: leg.distance.text,
         duration: leg.duration.text,
         distanceMeters: leg.distance.value,
-        durationSeconds: leg.duration.value
+        durationSeconds: leg.duration.value,
+        // Echoed back so the client labels the route with the mode it
+        // actually got, not the one it asked for.
+        mode: travelMode
     };
     cacheSet(cacheKey, resolved);
     return resolved;
 };
 
-module.exports = { fetchRoute, isConfigured };
+module.exports = { fetchRoute, isConfigured, normalizeTravelMode, TRAVEL_MODES };
