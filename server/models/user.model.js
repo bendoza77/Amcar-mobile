@@ -7,6 +7,11 @@ const userSchema = new mongoose.Schema({
         default: null
     },
 
+    // Both a sign-in identity and an editable profile field. It counts as
+    // the identity once `emailVerified` is true, or on an account with no
+    // other way in; an unverified address on an account that signs in by
+    // phone or Google is a claim, released when its real owner proves it
+    // (utils/accountMatch.util.js). Unique, so one address, one account.
     email: {
         type: String,
         trim: true,
@@ -21,7 +26,8 @@ const userSchema = new mongoose.Schema({
 
     // Free-text contact number the user can edit from their profile. It
     // is NOT an identity: it is unvalidated, may be a landline, and two
-    // accounts can legitimately carry the same one.
+    // accounts can legitimately carry the same one. Phone sign-in never
+    // finds an account by it (utils/accountLookup.util.js).
     phone: {
         type: String,
         trim: true,
@@ -57,6 +63,10 @@ const userSchema = new mongoose.Schema({
         default: null
     },
 
+    // LEGACY — no longer written. Email sign-in codes live in the
+    // emailcodes collection (models/emailCode.model.js) so that asking for
+    // a code no longer creates a user. Kept declared so old values can be
+    // cleared (the next sign-in does it, as does scripts/cleanupUsers.js).
     otpCode: {
         type: Number,
         default: null,
@@ -67,9 +77,6 @@ const userSchema = new mongoose.Schema({
         default: null
     },
 
-    // Wrong-code attempts since the last code was issued. The code is
-    // invalidated after MAX_OTP_ATTEMPTS, blocking brute force —
-    // 4 digits are only 10,000 combinations.
     otpAttempts: {
         type: Number,
         default: 0

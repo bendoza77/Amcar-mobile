@@ -10,6 +10,7 @@ const {
     TwilioVerifyError
 } = require("../utils/twilio.util");
 const guard = require("../utils/verificationGuard.util");
+const { findPhoneAccount } = require("../utils/accountLookup.util");
 
 /**
  * Phone-number sign-in backed by Twilio Verify.
@@ -222,13 +223,14 @@ const verifyPhoneCode = catchAsync(async (req, res, next) => {
     // number is already registered" response for an attacker to farm.
     // phoneE164 carries the unique index; `phone` stays the editable
     // contact field the profile screen shows.
-    let user = await User.findOne({ phoneE164: phone });
-
-    // Accounts created before this flow existed: the Firebase phone
-    // sign-in keyed on a Firebase uid, and email users may have typed the
-    // same number into their profile. Adopt those instead of duplicating.
-    if (!user) user = await User.findOne({ provider: "phone", providerId: phone });
-    if (!user) user = await User.findOne({ phone }).sort({ createdAt: 1 });
+    //
+    // Only an account this number SIGNS IN to is found — never one that
+    // merely lists it as a contact number. An email account whose owner
+    // typed this number into their profile is a different account: a phone
+    // sign-in gets its own, and a stranger's number in your profile no
+    // longer delivers the stranger into your account. See
+    // utils/accountMatch.util.js.
+    let user = await findPhoneAccount(phone);
 
     if (user) {
         user.phoneE164 = phone;

@@ -4,6 +4,9 @@ const User = require("../models/user.model");
 const catchAsync = require("../utils/catchAsync.util");
 const AppError = require("../utils/AppError.util");
 const { publicUser } = require("./auth.controller");
+const { normalizeEmail } = require("../utils/accountMatch.util");
+const { claimEmailAccount, findPhoneAccount } = require("../utils/accountLookup.util");
+const { normalizeGeorgianPhone } = require("../utils/phone.util");
 const {
     verifyIdToken: verifyFirebaseIdToken,
     isConfigured: firebaseConfigured
@@ -36,14 +39,18 @@ const googleOauthMobile = catchAsync(async (req, res, next) => {
         return next(new AppError("Invalid or expired Google token. Please sign in again.", 401));
     }
 
-    const { name, email, picture, sub, email_verified: emailVerified } = payload;
+    const { name, picture, sub, email_verified: emailVerified } = payload;
+    const email = normalizeEmail(payload.email) || null;
 
     let user = await User.findOne({ provider: "google", providerId: sub });
 
     // Link an existing account by email only when Google vouches for the
-    // address — an unverified email could belong to someone else.
+    // address — an unverified email could belong to someone else — and
+    // only an account that address is the identity of: one where it was
+    // verified, or that has no other way in. An address merely typed into
+    // a phone account's profile is released instead (utils/accountMatch).
     if (!user && email && emailVerified) {
-        user = await User.findOne({ email });
+        user = await claimEmailAccount(email);
 
         if (user) {
             user.provider = "google";
@@ -55,14 +62,22 @@ const googleOauthMobile = catchAsync(async (req, res, next) => {
     }
 
     if (!user) {
-        user = await User.create({
-            fullname: name,
-            email,
-            avatar: picture || undefined,
-            provider: "google",
-            providerId: sub,
-            emailVerified: Boolean(emailVerified)
-        });
+        try {
+            user = await User.create({
+                fullname: name,
+                email,
+                avatar: picture || undefined,
+                provider: "google",
+                providerId: sub,
+                emailVerified: Boolean(emailVerified)
+            });
+        } catch (err) {
+            // A double tap: the unique index on provider + providerId
+            // turned the second create away, so sign into the first.
+            if (err.code !== 11000) throw err;
+            user = await User.findOne({ provider: "google", providerId: sub });
+            if (!user) throw err;
+        }
     }
 
     const token = signToken(user._id);
@@ -114,12 +129,17 @@ const phoneFirebaseAuth = catchAsync(async (req, res, next) => {
         return next(new AppError("This token has no verified phone number.", 401));
     }
 
+    // The same identity the Twilio flow keys on, so a number signs into
+    // one account whichever build it signs in from.
+    const phoneE164 = normalizeGeorgianPhone(phone);
+
     let user = await User.findOne({ provider: "phone", providerId: uid });
 
-    // Link an existing account that already carries this phone number
-    // (e.g. one created earlier via email) instead of duplicating it.
-    if (!user) {
-        user = await User.findOne({ phone });
+    // Only an account this number signs in to — never one that just lists
+    // it as a contact number (see utils/accountMatch.util.js).
+    if (!user && phoneE164) user = await findPhoneAccount(phoneE164);
+    if (!user && !phoneE164) {
+        user = await User.findOne({ provider: "phone", phone }).sort({ createdAt: 1 });
     }
 
     if (user) {
@@ -127,14 +147,30 @@ const phoneFirebaseAuth = catchAsync(async (req, res, next) => {
         user.providerId = uid;
         user.phone = phone;
         user.phoneVerified = true;
+        // Only when no other account holds the number already — the
+        // unique index would reject the save and fail the sign-in.
+        if (phoneE164 && !user.phoneE164 && !(await User.exists({ phoneE164 }))) {
+            user.phoneE164 = phoneE164;
+            user.phoneVerifiedAt = new Date();
+        }
         await user.save();
     } else {
-        user = await User.create({
-            phone,
-            provider: "phone",
-            providerId: uid,
-            phoneVerified: true
-        });
+        try {
+            user = await User.create({
+                phone,
+                phoneE164,
+                provider: "phone",
+                providerId: uid,
+                phoneVerified: true,
+                phoneVerifiedAt: new Date()
+            });
+        } catch (err) {
+            if (err.code !== 11000) throw err;
+            user = phoneE164
+                ? await User.findOne({ phoneE164 })
+                : await User.findOne({ provider: "phone", providerId: uid });
+            if (!user) throw err;
+        }
     }
 
     return res.status(200).json({

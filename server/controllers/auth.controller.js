@@ -1,46 +1,44 @@
+const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
-const User = require("../models/user.model");
+const EmailCode = require("../models/emailCode.model");
 const catchAsync = require("../utils/catchAsync.util");
 const AppError = require("../utils/AppError.util");
 const { sendOtpEmail, isConfigured: emailConfigured } = require("../utils/email.util");
+const { normalizeEmail } = require("../utils/accountMatch.util");
+const { findOrCreateEmailAccount } = require("../utils/accountLookup.util");
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-// Coerce request fields to strings before they reach regexes or
-// queries — objects in JSON bodies must never become query operators.
-const asString = (value) => (typeof value === "string" ? value : "");
+const incorrectCode = () => new AppError("The code is incorrect. Please try again.", 401);
 
 /**
- * Shared wrong-code/expiry handling for both verify flows. Counts
- * failed attempts and burns the code after MAX_OTP_ATTEMPTS so a
- * 4-digit code can't be brute-forced. Returns an AppError to send,
- * or null when the code is valid.
+ * Why a code did not check out, counting the wrong guess against the live
+ * code. The code is burned after MAX_OTP_ATTEMPTS so 4 digits can't be
+ * brute-forced, and an expired one is removed rather than left for
+ * MongoDB's minute-ish sweep.
+ *
+ * @param {string} email normalized
+ * @returns {Promise<AppError>}
  */
-const checkOtp = async (user, code) => {
-    if (!user || !user.otpCode) {
-        return new AppError("The code is incorrect. Please try again.", 401);
-    }
-    if (!user.otpCodeExpires || user.otpCodeExpires < new Date()) {
+const rejectEmailCode = async (email) => {
+    const pending = await EmailCode.findOneAndUpdate(
+        { email },
+        { $inc: { attempts: 1 } },
+        { new: true }
+    );
+    if (!pending) return incorrectCode();
+
+    if (pending.expiresAt <= new Date()) {
+        await EmailCode.deleteOne({ _id: pending._id });
         return new AppError("This code has expired. Please request a new one.", 401);
     }
-    if (user.otpCode !== code) {
-        user.otpAttempts = (user.otpAttempts || 0) + 1;
-        const burned = user.otpAttempts >= MAX_OTP_ATTEMPTS;
-        if (burned) {
-            user.otpCode = null;
-            user.otpCodeExpires = null;
-        }
-        await user.save();
-        return new AppError(
-            burned
-                ? "Too many wrong attempts. Please request a new code."
-                : "The code is incorrect. Please try again.",
-            401
-        );
+    if (pending.attempts >= MAX_OTP_ATTEMPTS) {
+        await EmailCode.deleteOne({ _id: pending._id });
+        return new AppError("Too many wrong attempts. Please request a new code.", 401);
     }
-    return null;
+    return incorrectCode();
 };
 
 const signToken = (id) =>
@@ -64,32 +62,35 @@ const publicUser = (user) => ({
 
 /**
  * POST /auth/email/request-code  { email }
- * Generates a 4-digit code, stores it on the (created-if-needed) user
- * and emails it. The code is never returned in the response — it is
- * only ever delivered by email.
+ * Generates a 4-digit code and emails it. The code is never returned in
+ * the response — it is only ever delivered by email.
+ *
+ * No user is created here. The code waits in the emailcodes collection
+ * and the account is found or created only once it is verified, so an
+ * address that is mistyped, abandoned or not the requester's own leaves
+ * nothing behind in users.
  */
 const requestEmailCode = catchAsync(async (req, res, next) => {
-    const email = asString(req.body.email).trim().toLowerCase();
+    const email = normalizeEmail(req.body.email);
 
     if (!EMAIL_RE.test(email)) {
         return next(new AppError("Please provide a valid email address.", 400));
     }
-
-    const code = Math.floor(1000 + Math.random() * 9000);
-
-    const user = await User.findOneAndUpdate(
-        { email },
-        {
-            email,
-            otpCode: code,
-            otpCodeExpires: new Date(Date.now() + OTP_TTL_MS),
-            otpAttempts: 0
-        },
-        { new: true, upsert: true, setDefaultsOnInsert: true }
-    );
-
     if (!emailConfigured()) {
         return next(new AppError("Email service is not configured.", 500));
+    }
+
+    const code = crypto.randomInt(1000, 10000);
+    const pending = {
+        $set: { code, attempts: 0, expiresAt: new Date(Date.now() + OTP_TTL_MS) }
+    };
+    try {
+        await EmailCode.updateOne({ email }, pending, { upsert: true });
+    } catch (err) {
+        // Two requests for the same address raced to insert; the unique
+        // index turned one away. The row exists now, so update it.
+        if (err.code !== 11000) throw err;
+        await EmailCode.updateOne({ email }, pending);
     }
 
     try {
@@ -107,28 +108,30 @@ const requestEmailCode = catchAsync(async (req, res, next) => {
 
 /**
  * POST /auth/email/verify  { email, code }
- * Checks the code, marks the email verified and issues a JWT.
+ * Checks the code, then signs into the account this address belongs to —
+ * or creates it, if the address has none — and issues a JWT.
  * `isNew` tells the client to ask for the user's fullname.
  */
 const verifyEmailCode = catchAsync(async (req, res, next) => {
-    const email = asString(req.body.email).trim().toLowerCase();
+    const email = normalizeEmail(req.body.email);
     const code = Number(req.body.code);
 
     if (!EMAIL_RE.test(email) || !Number.isInteger(code)) {
         return next(new AppError("Email and code are required.", 400));
     }
 
-    const user = await User.findOne({ email });
+    // Matching and deleting in one operation makes the code single-use:
+    // two simultaneous requests with the right code cannot both get
+    // through, because only one of them finds the row to delete.
+    const consumed = await EmailCode.findOneAndDelete({
+        email,
+        code,
+        attempts: { $lt: MAX_OTP_ATTEMPTS },
+        expiresAt: { $gt: new Date() }
+    });
+    if (!consumed) return next(await rejectEmailCode(email));
 
-    const otpError = await checkOtp(user, code);
-    if (otpError) return next(otpError);
-
-    user.otpCode = null;
-    user.otpCodeExpires = null;
-    user.otpAttempts = 0;
-    user.emailVerified = true;
-    if (!user.provider) user.provider = "email";
-    await user.save();
+    const user = await findOrCreateEmailAccount(email);
 
     return res.status(200).json({
         success: true,

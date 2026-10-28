@@ -38,8 +38,16 @@ const protect = catchAsync(async (req, res, next) => {
         return next(new AppError("The user belonging to this token no longer exists.", 401));
     }
 
-    // Idempotent admin promotion — survives fresh sign-ups.
-    if (user.email && ADMIN_EMAILS.has(user.email) && user.role !== "admin") {
+    // Idempotent admin promotion — survives fresh sign-ups. Only for a
+    // VERIFIED address: `email` is also a free-text profile field, and
+    // without this anyone could type an admin's address into their own
+    // profile (PATCH /users/me) and be promoted on their next request.
+    if (
+        user.email &&
+        user.emailVerified === true &&
+        ADMIN_EMAILS.has(user.email) &&
+        user.role !== "admin"
+    ) {
         user.role = "admin";
         await user.save();
     }

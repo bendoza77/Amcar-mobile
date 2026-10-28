@@ -6,6 +6,7 @@ const AppError = require("../utils/AppError.util");
 const { sendPushNotifications } = require("../utils/push.util");
 const { uploadImage, isConfigured: cloudinaryConfigured } = require("../utils/cloudinary.util");
 const { isOpenNow } = require("../utils/openHours.util");
+const { SERVICE_PATTERNS } = require("../utils/servicePatterns.util");
 
 /**
  * Overwrites `isOpen` on a plain mechanic object with the live verdict
@@ -118,20 +119,6 @@ const persistMechanicPhotos = async (mechanicId, images) => {
     );
 };
 
-// Filter-chip keys → patterns over the free-form `services` strings.
-// Mechanics enter services in Georgian (ka), so each pattern matches
-// both the English term and its Georgian keyword(s); without the
-// Georgian side the chips matched nothing against real data.
-// Unknown keys fall back to a literal (escaped) match.
-const SERVICE_PATTERNS = {
-    oil: /oil|lube|fluid|ზეთ/i,
-    tires: /tire|wheel|balanc|flat|საბურავ|ბორბ|ბალანს/i,
-    brakes: /brake|მუხრუჭ|ხუნდ/i,
-    electrics: /electric|ელექტრ/i,
-    diagnostics: /diagnost|inspect|დიაგნ/i,
-    body: /body|paint|dent|detail|ძარ|ღებავ|საღებ/i
-};
-
 /**
  * GET /mechanics — optional query params:
  * - search:    matches name, address or services (case-insensitive)
@@ -152,9 +139,14 @@ const getMechanics = catchAsync(async (req, res, next) => {
         filter.$or = [{ name: re }, { address: re }, { services: re }];
     }
     if (service && service.trim()) {
-        filter.services =
-            SERVICE_PATTERNS[service.trim()] ||
-            new RegExp(escapeRegex(service.trim()), "i");
+        // A filter-chip key maps to its pattern (utils/servicePatterns.util.js);
+        // anything else is a literal (escaped) match. Own keys only, so
+        // "constructor" or "__proto__" is free text rather than a prototype
+        // member handed to Mongo as a filter.
+        const key = service.trim();
+        filter.services = Object.prototype.hasOwnProperty.call(SERVICE_PATTERNS, key)
+            ? SERVICE_PATTERNS[key]
+            : new RegExp(escapeRegex(key), "i");
     }
     // NOTE: openNow is applied AFTER the query, against the live verdict
     // computed from each mechanic's working hours — the stored isOpen
