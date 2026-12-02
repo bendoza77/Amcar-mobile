@@ -25,6 +25,7 @@ const sosRouter = require("./routes/sos.router");
 const ownerRouter = require("./routes/owner.router");
 const globalErrorHandler = require("./controllers/error.controller");
 const AppError = require("./utils/AppError.util");
+const { dropLegacyIdentityIndexes } = require("./utils/roleIndexes.util");
 
 const app = express();
 
@@ -167,6 +168,16 @@ app.use(globalErrorHandler);
 const PORT = process.env.PORT || 3000;
 
 connectDB().then(async () => {
+    // Accounts are unique per (identity + role). Wait for Mongoose to have
+    // built those indexes, then retire the old single-identity ones it
+    // never drops on its own — while they exist, an email or phone that
+    // already has a driver account cannot open an owner account (and vice
+    // versa). Idempotent; see utils/roleIndexes.util.js.
+    await User.init().catch((err) =>
+        console.error("User index build failed:", err.message)
+    );
+    await dropLegacyIdentityIndexes(User.collection);
+
     // Backfill GeoJSON locations for mechanics created before the
     // 2dsphere index existed — $geoNear skips docs without the field.
     // It's an unindexed scan, so once the data is fully migrated you can
