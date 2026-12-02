@@ -22,6 +22,7 @@ const mechanicRouter = require("./routes/mechanic.router");
 const directionsRouter = require("./routes/directions.router");
 const geocodeRouter = require("./routes/geocode.router");
 const sosRouter = require("./routes/sos.router");
+const ownerRouter = require("./routes/owner.router");
 const globalErrorHandler = require("./controllers/error.controller");
 const AppError = require("./utils/AppError.util");
 
@@ -122,7 +123,10 @@ const jsonSmall = express.json({ limit: "100kb" });
 const BIG_BODY_ROUTES = [
     { method: "POST", pattern: /^\/api\/v1\/mechanics\/?$/ },
     { method: "PATCH", pattern: /^\/api\/v1\/mechanics\/[^/]+\/?$/ },
-    { method: "POST", pattern: /^\/api\/v1\/users\/me\/avatar\/?$/ }
+    { method: "POST", pattern: /^\/api\/v1\/users\/me\/avatar\/?$/ },
+    // An autoservice owner's own shop, photos included (owner.router.js).
+    { method: "POST", pattern: /^\/api\/v1\/owner\/autoservices\/?$/ },
+    { method: "PUT", pattern: /^\/api\/v1\/owner\/autoservices\/[^/]+\/?$/ }
 ];
 app.use((req, res, next) => {
     const isBig = BIG_BODY_ROUTES.some(
@@ -150,6 +154,7 @@ app.use("/api/v1/mechanics", mechanicRouter);
 app.use("/api/v1/directions", directionsRouter);
 app.use("/api/v1/geocode", geocodeRouter);
 app.use("/api/v1/sos", sosRouter);
+app.use("/api/v1/owner", ownerRouter);
 
 // Unmatched routes → operational 404
 app.use((req, res, next) => {

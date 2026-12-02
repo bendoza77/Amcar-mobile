@@ -62,12 +62,36 @@ const mechanicSchema = new mongoose.Schema({
 
     services: [{ type: String, trim: true }],
 
+    // The website writes two more fields per row — the shared service
+    // catalogue id and a per-service icon name. Declared so a document
+    // saved through this model keeps them instead of Mongoose stripping
+    // what the other client wrote.
     priceList: [
         {
             service: { type: String, trim: true },
-            price: { type: String, trim: true }
+            price: { type: String, trim: true },
+            serviceId: { type: String, trim: true, default: "" },
+            icon: { type: String, trim: true, default: "" }
         }
     ],
+
+    // Short blurb the website's admin panel writes. Not shown by the app
+    // yet; declared so an owner's save never drops it.
+    description: {
+        type: String,
+        trim: true,
+        default: null
+    },
+
+    // The account (role "mechanic") that registered and manages this
+    // autoservice, from the app or the website; null for the ones the
+    // Amcar team added. Never sent in a public response — see
+    // PUBLIC_HIDDEN_FIELDS in mechanic.controller.js.
+    owner: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        default: null
+    },
 
     comments: [
         {
@@ -100,6 +124,13 @@ const mechanicSchema = new mongoose.Schema({
 }, { timestamps: true, collection: "mechanics" });
 
 mechanicSchema.index({ location: "2dsphere" });
+// "My autoservices" lookups. Partial: most mechanics have no owner. The
+// website declares this exact index too, so whichever server builds it
+// first, the other's build is a no-op.
+mechanicSchema.index(
+    { owner: 1 },
+    { partialFilterExpression: { owner: { $type: "objectId" } } }
+);
 
 const toGeoPoint = (coordinate) => ({
     type: "Point",

@@ -6,6 +6,7 @@ const AppError = require("../utils/AppError.util");
 const { sendOtpEmail, isConfigured: emailConfigured } = require("../utils/email.util");
 const { normalizeEmail } = require("../utils/accountMatch.util");
 const { findOrCreateEmailAccount } = require("../utils/accountLookup.util");
+const { normalizeRole } = require("../utils/roles.util");
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
@@ -53,6 +54,8 @@ const publicUser = (user) => ({
     avatar: user.avatar,
     phone: user.phone,
     role: user.role,
+    // The website's name for the role: "owner" for an autoservice owner.
+    accountType: user.role === "mechanic" ? "owner" : "client",
     emailVerified: user.emailVerified,
     phoneVerified: user.phoneVerified,
     // Favorited mechanic ids as strings, so the app can show the heart
@@ -107,14 +110,18 @@ const requestEmailCode = catchAsync(async (req, res, next) => {
 });
 
 /**
- * POST /auth/email/verify  { email, code }
- * Checks the code, then signs into the account this address belongs to —
- * or creates it, if the address has none — and issues a JWT.
+ * POST /auth/email/verify  { email, code, role? }
+ * Checks the code, then signs into the account this address belongs to
+ * FOR THE CHOSEN ROLE — "client" (driver) or "mechanic" (autoservice
+ * owner) — or creates it, if there is none, and issues a JWT. The same
+ * address can hold one account of each role. No role (a build from before
+ * the picker) keeps the address's original account.
  * `isNew` tells the client to ask for the user's fullname.
  */
 const verifyEmailCode = catchAsync(async (req, res, next) => {
     const email = normalizeEmail(req.body.email);
     const code = Number(req.body.code);
+    const role = normalizeRole(req.body.role);
 
     if (!EMAIL_RE.test(email) || !Number.isInteger(code)) {
         return next(new AppError("Email and code are required.", 400));
@@ -131,7 +138,7 @@ const verifyEmailCode = catchAsync(async (req, res, next) => {
     });
     if (!consumed) return next(await rejectEmailCode(email));
 
-    const user = await findOrCreateEmailAccount(email);
+    const user = await findOrCreateEmailAccount(email, role);
 
     return res.status(200).json({
         success: true,

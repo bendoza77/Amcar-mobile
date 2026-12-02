@@ -7,6 +7,7 @@ const { publicUser } = require("./auth.controller");
 const { normalizeEmail } = require("../utils/accountMatch.util");
 const { claimEmailAccount, findPhoneAccount } = require("../utils/accountLookup.util");
 const { normalizeGeorgianPhone } = require("../utils/phone.util");
+const { normalizeRole, roleScope, roleForNewAccount } = require("../utils/roles.util");
 const {
     verifyIdToken: verifyFirebaseIdToken,
     isConfigured: firebaseConfigured
@@ -21,6 +22,9 @@ const signToken = (id) =>
 
 const googleOauthMobile = catchAsync(async (req, res, next) => {
     const { idToken } = req.body;
+    // Per-role accounts, exactly as the email and phone sign-ins: one
+    // Google account can hold a driver account and an owner account.
+    const role = normalizeRole(req.body.role);
 
     if (!idToken) {
         return next(new AppError("idToken is required", 400));
@@ -42,7 +46,9 @@ const googleOauthMobile = catchAsync(async (req, res, next) => {
     const { name, picture, sub, email_verified: emailVerified } = payload;
     const email = normalizeEmail(payload.email) || null;
 
-    let user = await User.findOne({ provider: "google", providerId: sub });
+    let user = await User.findOne({ provider: "google", providerId: sub, ...roleScope(role) }).sort({
+        createdAt: 1
+    });
 
     // Link an existing account by email only when Google vouches for the
     // address — an unverified email could belong to someone else — and
@@ -50,7 +56,7 @@ const googleOauthMobile = catchAsync(async (req, res, next) => {
     // verified, or that has no other way in. An address merely typed into
     // a phone account's profile is released instead (utils/accountMatch).
     if (!user && email && emailVerified) {
-        user = await claimEmailAccount(email);
+        user = await claimEmailAccount(email, role);
 
         if (user) {
             user.provider = "google";
@@ -69,13 +75,16 @@ const googleOauthMobile = catchAsync(async (req, res, next) => {
                 avatar: picture || undefined,
                 provider: "google",
                 providerId: sub,
-                emailVerified: Boolean(emailVerified)
+                emailVerified: Boolean(emailVerified),
+                role: roleForNewAccount(role)
             });
         } catch (err) {
             // A double tap: the unique index on provider + providerId
             // turned the second create away, so sign into the first.
             if (err.code !== 11000) throw err;
-            user = await User.findOne({ provider: "google", providerId: sub });
+            user = await User.findOne({ provider: "google", providerId: sub, ...roleScope(role) }).sort({
+                createdAt: 1
+            });
             if (!user) throw err;
         }
     }
@@ -91,7 +100,8 @@ const googleOauthMobile = catchAsync(async (req, res, next) => {
             email: user.email,
             avatar: user.avatar,
             phone: user.phone,
-            role: user.role
+            role: user.role,
+            accountType: user.role === "mechanic" ? "owner" : "client"
         }
     });
 });
@@ -149,7 +159,7 @@ const phoneFirebaseAuth = catchAsync(async (req, res, next) => {
         user.phoneVerified = true;
         // Only when no other account holds the number already — the
         // unique index would reject the save and fail the sign-in.
-        if (phoneE164 && !user.phoneE164 && !(await User.exists({ phoneE164 }))) {
+        if (phoneE164 && !user.phoneE164 && !(await User.exists({ phoneE164, role: user.role }))) {
             user.phoneE164 = phoneE164;
             user.phoneVerifiedAt = new Date();
         }
@@ -167,7 +177,7 @@ const phoneFirebaseAuth = catchAsync(async (req, res, next) => {
         } catch (err) {
             if (err.code !== 11000) throw err;
             user = phoneE164
-                ? await User.findOne({ phoneE164 })
+                ? await User.findOne({ phoneE164 }).sort({ createdAt: 1 })
                 : await User.findOne({ provider: "phone", providerId: uid });
             if (!user) throw err;
         }

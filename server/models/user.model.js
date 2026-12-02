@@ -11,7 +11,8 @@ const userSchema = new mongoose.Schema({
     // the identity once `emailVerified` is true, or on an account with no
     // other way in; an unverified address on an account that signs in by
     // phone or Google is a claim, released when its real owner proves it
-    // (utils/accountMatch.util.js). Unique, so one address, one account.
+    // (utils/accountMatch.util.js). Unique per role: one address, at most
+    // one driver account and one autoservice-owner account.
     email: {
         type: String,
         trim: true,
@@ -50,6 +51,9 @@ const userSchema = new mongoose.Schema({
         default: null
     },
 
+    // "client" = driver, "mechanic" = autoservice owner, "admin" = staff.
+    // Chosen at sign-up and never changed by signing in: picking the other
+    // role creates a SEPARATE account (see utils/roles.util.js).
     role: {
         type: String,
         enum: ["client", "mechanic", "admin"],
@@ -119,20 +123,29 @@ const userSchema = new mongoose.Schema({
 // Partial: enforce uniqueness only when the field holds a real value —
 // fields default to null here, and unlike `sparse`, a partial index
 // also skips nulls, so many users without email/provider can coexist.
+//
+// Every sign-in identity is unique PER ROLE: one person can hold a driver
+// ("client") account and a separate autoservice-owner ("mechanic") account
+// with the same email, the same verified phone or the same Google account.
+// The role picked on the sign-in screen chooses which (utils/roles.util.js);
+// the website applies the same rule. Builds of the app from before the
+// role picker send no role and keep the OLDEST account for the identity.
+//
+// Mongoose creates these on boot but never drops the old single-identity
+// indexes they replace — run `npm run migrate:role-indexes -- --apply`
+// once (scripts/roleScopedIdentityIndexes.js), or the second account of
+// an identity is still rejected as a duplicate.
 userSchema.index(
-    { email: 1 },
+    { email: 1, role: 1 },
     { unique: true, partialFilterExpression: { email: { $type: "string" } } }
 );
 userSchema.index(
-    { provider: 1, providerId: 1 },
+    { provider: 1, providerId: 1, role: 1 },
     { unique: true, partialFilterExpression: { providerId: { $type: "string" } } }
 );
-// A verified phone number identifies exactly one account. Partial for the
-// same reason as the others (most users have no verified phone), and safe
-// to build on existing data because the field is new — every current
-// document has it unset.
+// A verified phone number identifies exactly one account per role.
 userSchema.index(
-    { phoneE164: 1 },
+    { phoneE164: 1, role: 1 },
     { unique: true, partialFilterExpression: { phoneE164: { $type: "string" } } }
 );
 // Push fan-out (new mechanic / SOS) queries by token presence — without

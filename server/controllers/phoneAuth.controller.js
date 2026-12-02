@@ -11,6 +11,7 @@ const {
 } = require("../utils/twilio.util");
 const guard = require("../utils/verificationGuard.util");
 const { findPhoneAccount } = require("../utils/accountLookup.util");
+const { normalizeRole, roleScope, roleForNewAccount } = require("../utils/roles.util");
 
 /**
  * Phone-number sign-in backed by Twilio Verify.
@@ -24,7 +25,7 @@ const { findPhoneAccount } = require("../utils/accountLookup.util");
  *
  * Flow:
  *   POST /auth/phone/send-code { phone }        → SMS sent
- *   POST /auth/phone/verify    { phone, code }  → JWT + user
+ *   POST /auth/phone/verify    { phone, code, role? }  → JWT + user
  */
 
 /** Only strings reach the normalizer — objects must never become query operators. */
@@ -230,7 +231,13 @@ const verifyPhoneCode = catchAsync(async (req, res, next) => {
     // sign-in gets its own, and a stranger's number in your profile no
     // longer delivers the stranger into your account. See
     // utils/accountMatch.util.js.
-    let user = await findPhoneAccount(phone);
+    //
+    // Accounts are per role: the number can hold a driver account AND an
+    // autoservice-owner account, and the role picked on the sign-in screen
+    // chooses which (utils/roles.util.js). No role = a build from before
+    // the picker, which keeps the number's original account.
+    const role = normalizeRole(req.body.role);
+    let user = await findPhoneAccount(phone, role);
 
     if (user) {
         user.phoneE164 = phone;
@@ -248,13 +255,16 @@ const verifyPhoneCode = catchAsync(async (req, res, next) => {
                 phoneVerified: true,
                 phoneVerifiedAt: new Date(),
                 provider: "phone",
-                providerId: phone
+                providerId: phone,
+                role: roleForNewAccount(role)
             });
         } catch (err) {
             // Two verifications for the same number landing at once — the
             // unique index rejects the loser, so read the winner back.
             if (err.code === 11000) {
-                user = await User.findOne({ phoneE164: phone });
+                user = await User.findOne({ phoneE164: phone, ...roleScope(role) }).sort({
+                    createdAt: 1
+                });
             }
             if (!user) throw err;
         }

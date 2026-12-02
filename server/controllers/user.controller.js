@@ -1,6 +1,8 @@
 const { default: mongoose } = require("mongoose");
 const User = require("../models/user.model");
 const Mechanic = require("../models/mechanic.model");
+const ProfileView = require("../models/profileView.model");
+const { announceMechanicChange } = require("../utils/mechanicEvents.util");
 const SosRequest = require("../models/sos.model");
 const catchAsync = require("../utils/catchAsync.util");
 const AppError = require("../utils/AppError.util");
@@ -204,6 +206,17 @@ const deleteMe = catchAsync(async (req, res, next) => {
               ) / 10
             : 0;
         await mechanic.save();
+    }
+
+    // An autoservice owner's shops go with the account — the same as the
+    // website's account deletion — along with their view logs. Nobody would
+    // be left who could keep them up to date.
+    const owned = await Mechanic.find({ owner: userId }).select("_id").lean();
+    if (owned.length) {
+        const ids = owned.map((m) => m._id);
+        await ProfileView.deleteMany({ mechanic: { $in: ids } });
+        await Mechanic.deleteMany({ _id: { $in: ids } });
+        for (const id of ids) announceMechanicChange(req, id, "deleted");
     }
 
     // SOS: requests they sent disappear; requests they answered as a

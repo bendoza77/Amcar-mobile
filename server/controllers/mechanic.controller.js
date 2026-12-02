@@ -1,12 +1,15 @@
 const mongoose = require("mongoose");
 const Mechanic = require("../models/mechanic.model");
 const User = require("../models/user.model");
+const ProfileView = require("../models/profileView.model");
 const catchAsync = require("../utils/catchAsync.util");
 const AppError = require("../utils/AppError.util");
 const { sendPushNotifications } = require("../utils/push.util");
 const { uploadImage, isConfigured: cloudinaryConfigured } = require("../utils/cloudinary.util");
 const { isOpenNow } = require("../utils/openHours.util");
 const { SERVICE_PATTERNS } = require("../utils/servicePatterns.util");
+const { canReview } = require("../utils/roles.util");
+const { announceMechanicChange } = require("../utils/mechanicEvents.util");
 
 /**
  * Overwrites `isOpen` on a plain mechanic object with the live verdict
@@ -26,7 +29,12 @@ const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 // part (every review ever written) and `location` just mirrors
 // `coordinate` for the 2dsphere index — neither belongs in a list
 // payload. The full document (reviews included) comes from GET /:id.
-const LIST_PROJECTION = { comments: 0, location: 0, __v: 0 };
+//
+// `owner` (the account that manages an autoservice) is never public: it is
+// a user id, and nothing a visitor does needs it. The owner's own screens
+// read it through /owner/autoservices instead.
+const LIST_PROJECTION = { comments: 0, location: 0, __v: 0, owner: 0 };
+const DETAIL_SELECT = "-location -__v -owner";
 
 // Results-per-request cap so payloads stay bounded as the catalogue
 // grows. Callers can pass ?limit= up to MAX_LIMIT.
@@ -223,7 +231,7 @@ const getMechanic = catchAsync(async (req, res, next) => {
         return next(new AppError("Mechanic id is invalid.", 400));
     }
 
-    const mechanic = await Mechanic.findById(id).select("-location -__v").lean();
+    const mechanic = await Mechanic.findById(id).select(DETAIL_SELECT).lean();
     if (!mechanic) {
         return next(new AppError("Mechanic not found.", 404));
     }
@@ -299,6 +307,13 @@ const addReview = catchAsync(async (req, res, next) => {
     const rating = Number(req.body.rating);
     const text = (req.body.text || "").trim();
 
+    // Autoservice owners cannot review at all — not someone else's shop
+    // either — so a shop cannot pad its own rating or sink a competitor's.
+    // The app hides the form for them; this is the check that counts.
+    // (The website enforces the same rule with requireDriver.)
+    if (!canReview(req.user.role)) {
+        return next(new AppError("Autoservice owner accounts cannot write reviews.", 403));
+    }
     if (!mongoose.isValidObjectId(id)) {
         return next(new AppError("Mechanic id is invalid.", 400));
     }
@@ -321,8 +336,10 @@ const addReview = catchAsync(async (req, res, next) => {
         date: new Date()
     };
 
+    // `owner: { $ne }` — nobody reviews an autoservice they manage (an
+    // admin can own one too).
     const mechanic = await Mechanic.findOneAndUpdate(
-        { _id: id },
+        { _id: id, owner: { $ne: req.user._id } },
         [{
             $set: {
                 comments: {
@@ -354,9 +371,12 @@ const addReview = catchAsync(async (req, res, next) => {
         }],
         // Mongoose 9 requires opting in to aggregation-pipeline updates.
         { new: true, updatePipeline: true }
-    ).select("-location -__v");
+    ).select(DETAIL_SELECT);
 
     if (!mechanic) {
+        if (await Mechanic.exists({ _id: id })) {
+            return next(new AppError("You cannot review your own autoservice.", 403));
+        }
         return next(new AppError("Mechanic not found.", 404));
     }
 
@@ -391,6 +411,7 @@ const toClientMechanic = (mechanicDoc) => {
     const obj = withLiveOpen(mechanicDoc.toObject());
     delete obj.location;
     delete obj.__v;
+    delete obj.owner;
     return obj;
 };
 
@@ -522,6 +543,7 @@ const updateMechanic = catchAsync(async (req, res, next) => {
         return next(new AppError("Mechanic not found.", 404));
     }
 
+    announceMechanicChange(req, mechanic._id, "updated");
     return res.json({
         success: true,
         mechanic
@@ -542,6 +564,8 @@ const deleteMechanic = catchAsync(async (req, res, next) => {
         return next(new AppError("Mechanic not found.", 404));
     }
 
+    await ProfileView.deleteMany({ mechanic: mechanic._id });
+    announceMechanicChange(req, mechanic._id, "deleted");
     return res.json({ success: true });
 });
 
@@ -553,5 +577,9 @@ module.exports = {
     deleteMechanic,
     addReview,
     updateReview,
-    deleteReview
+    deleteReview,
+    // Shared with owner.controller.js — owners' photos go through the same
+    // validation and the same Cloudinary folder as the admin panel's.
+    persistMechanicPhotos,
+    withLiveOpen
 };

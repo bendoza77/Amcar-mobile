@@ -30,6 +30,7 @@ const sendErrorDev = (err, res) => {
         status: err.status,
         error: err,
         message: err.message,
+        ...(typeof err.code === "string" ? { code: err.code } : {}),
         stack: err.stack,
         errors: err.details || []
     });
@@ -41,7 +42,11 @@ const sendErrorProd = (err, res) => {
         return res.status(err.statusCode).json({
             success: false,
             status: err.status,
-            message: err.message
+            message: err.message,
+            // A stable machine-readable reason, when the thrower set one
+            // (e.g. owner.controller's form errors), for the app to map to
+            // its own copy. Strings only: Mongo's numeric codes stay out.
+            ...(typeof err.code === "string" ? { code: err.code } : {})
         });
     }
 

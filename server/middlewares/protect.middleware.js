@@ -2,6 +2,7 @@ const jwt = require("jsonwebtoken");
 const User = require("../models/user.model");
 const catchAsync = require("../utils/catchAsync.util");
 const AppError = require("../utils/AppError.util");
+const { isPromotableToAdmin } = require("../utils/roles.util");
 
 // Emails listed in ADMIN_EMAILS (comma-separated) are promoted to admin
 // on sight. Env vars don't change at runtime, so parse once at boot
@@ -42,11 +43,17 @@ const protect = catchAsync(async (req, res, next) => {
     // VERIFIED address: `email` is also a free-text profile field, and
     // without this anyone could type an admin's address into their own
     // profile (PATCH /users/me) and be promoted on their next request.
+    //
+    // Only the DRIVER-side account is promoted. The same address may also
+    // hold an autoservice-owner account; promoting that one would strip its
+    // owner tools and collide with the driver account's own promotion on
+    // the email + role unique index, failing every request it makes.
     if (
         user.email &&
         user.emailVerified === true &&
         ADMIN_EMAILS.has(user.email) &&
-        user.role !== "admin"
+        user.role !== "admin" &&
+        isPromotableToAdmin(user.role)
     ) {
         user.role = "admin";
         await user.save();
